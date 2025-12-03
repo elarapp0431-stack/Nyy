@@ -48,6 +48,7 @@ declare global {
         user_name: 'unused';
         /** @deprecated For backward compatibility ONLY */
         character_name: 'unused';
+        tree?: ChatTree;
     }
 
     interface ChatMetadata {
@@ -56,6 +57,16 @@ declare global {
         scenario?: string;
         persona?: string;
         [key: string]: any;
+    }
+
+    interface ChatTree {
+        branch_id?: number;
+        branch?: ChatTreeMessage[]
+    }
+
+    interface ChatTreeMessage extends Omit<ChatMessage, 'swipe_id' | 'swipes' | 'swipe_info'>{
+        branch_id?: number;
+        branch?: ChatTreeMessage[];
     }
 
     interface ChatMessage {

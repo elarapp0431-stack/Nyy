@@ -9,6 +9,15 @@ import { promises as dnsPromise } from 'node:dns';
 import os from 'node:os';
 import crypto from 'node:crypto';
 
+import StreamChain from 'stream-chain';
+const { chain } = StreamChain;
+import StreamJson from 'stream-json';
+const { parser } = StreamJson;
+import Pick from 'stream-json/filters/Pick.js';
+const { pick } = Pick;
+import StreamValues from 'stream-json/streamers/StreamValues.js';
+const { streamValues } = StreamValues;
+
 import yaml from 'yaml';
 import { sync as commandExistsSync } from 'command-exists';
 import _ from 'lodash';
@@ -19,6 +28,7 @@ import chalk from 'chalk';
 import bytes from 'bytes';
 import { LOG_LEVELS, CHAT_COMPLETION_SOURCES, MEDIA_REQUEST_TYPE } from './constants.js';
 import { serverDirectory } from './server-directory.js';
+import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { isFirefox } from './express-common.js';
 
 /**
@@ -1467,6 +1477,128 @@ export function flattenSchema(schema, api) {
     delete flattenedSchema.$schema;
     return flattenedSchema;
 }
+/**
+ * Writes to a file, creating it's parent directories if needed.
+ * @param {string} filePath
+ * @param {string} data
+ */
+export function tryWriteFileSync(filePath, data) {
+    const directory = path.dirname(filePath);
+    //Ensure the directory exists.
+    if (!fs.existsSync(directory)) {
+        fs.mkdirSync(directory, { recursive: true });
+    }
+    writeFileAtomicSync(filePath, data, 'utf8');
+}
+
+/**
+* Attempts to read a file as utf8.
+* @param {string} filePath
+* @returns {string|void}
+*/
+export function tryReadFileSync(filePath) {
+    try {
+        if (fs.existsSync(filePath)) {
+            return fs.readFileSync(filePath, 'utf8');
+        }
+    } catch (error) {
+        console.error(`Error reading ${filePath}: ${error.message}`);
+    }
+}
+
+/**
+* Attempts to delete a file.
+* @param {string} filePath Target file.
+* @returns {boolean} Returns true if the file was found and deleted.
+*/
+export function tryDeleteFile(filePath) {
+    if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+        console.info(`Deleted file: ${filePath}`);
+        return true;
+    } else {
+        console.error(`File not found '${filePath}'`);
+        return false;
+    }
+}
+
+/**
+* Reads a file until a 'stack' matches or the maxChunks limit.
+* This LLM written function serves the same purpose as `readFirstLine` in `checkChatIntegrity` for single line .json files.
+* This is only optimized to check the beginning the file.
+* @param {string} filePath - Path to the file to read
+* @param {Array} match - Location of target object.
+* @param {number} maxChunks - Maximum number of chunks to read (default: 4)
+* @param {number} chunkSize - Size of each chunk in bytes (default: 16KB)
+* @returns {Promise<Object|undefined>} - The object match or undefined
+*/
+export async function pickFirstObjectFromJsonFile(filePath, match, maxChunks = 4, chunkSize = 16 * 1024) {
+    return new Promise((resolve, reject) => {
+        let pipeline = null;
+        let resolved = false;
+        let chunksRead = 0;
+
+        const cleanup = () => {
+            if (!resolved) {
+                resolved = true;
+                if (pipeline) {
+                    pipeline.destroy();
+                }
+            }
+        };
+
+        const resolveAndCleanup = (value) => {
+            if (!resolved) {
+                cleanup();
+                resolve(value);
+            }
+        };
+        try {
+
+            const readStream = fs.createReadStream(filePath,{ highWaterMark: chunkSize });
+
+            // Track chunks read
+            readStream.on('data', (chunk) => {
+                chunksRead++;
+                if (chunksRead >= maxChunks && !resolved) {
+                    resolveAndCleanup(null); // Chunk limit reached
+                }
+            });
+            pipeline = chain([
+                readStream,
+                parser(),
+                // https://github.com/uhop/stream-json/wiki/Pick
+                pick({
+                    // Filter for objects with a matching stack.
+                    filter: (stack) => {
+                        return _.isEqual(stack, match);
+                    },
+                    once: true, // Stop after first match
+                }),
+                streamValues(),
+            ]);
+
+            pipeline.on('data', (data) => {
+                if (!resolved) {
+                    resolveAndCleanup(data);
+                }
+            });
+
+            pipeline.on('end', () => {
+                resolveAndCleanup(null); // A match was not found.
+            });
+
+            pipeline.on('error', (err) => {
+                cleanup();
+                reject(err);
+            });
+
+        } catch (err) {
+            cleanup();
+            reject(err);
+        }
+    });
+}
 
 /**
  * If the file is an image, and the request's user agent matches Firefox, then the response's headers are set to invalidate the cache.
@@ -1481,4 +1613,36 @@ export function invalidateFirefoxCache(file, request, response) {
     if (mimeType && mimeType.startsWith('image/')) {
         response.setHeader('Cache-Control', 'must-understand, no-store');
     }
+}
+
+/**
+ * Format bytes as human-readable text.
+ *
+ * @param bytes Number of bytes.
+ * @param si True to use metric (SI) units, aka powers of 1000. False to use
+ *           binary (IEC), aka powers of 1024.
+ * @param dp Number of decimal places to display.
+ *
+ * @return Formatted string.
+ */
+export function humanFileSize(bytes, si = false, dp = 1) {
+    const thresh = si ? 1000 : 1024;
+
+    if (Math.abs(bytes) < thresh) {
+        return bytes + ' B';
+    }
+
+    const units = si
+        ? ['kB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
+        : ['KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB', 'ZiB', 'YiB'];
+    let u = -1;
+    const r = 10 ** dp;
+
+    do {
+        bytes /= thresh;
+        ++u;
+    } while (Math.round(Math.abs(bytes) * r) / r >= thresh && u < units.length - 1);
+
+
+    return bytes.toFixed(dp) + ' ' + units[u];
 }

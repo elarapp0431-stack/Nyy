@@ -101,11 +101,13 @@ import { ChatCompletionService, TextCompletionService } from './custom-request.j
 import { ConnectionManagerRequestService } from './extensions/shared.js';
 import { updateReasoningUI, parseReasoningFromString, getReasoningTemplateByName } from './reasoning.js';
 import { IGNORE_SYMBOL } from './constants.js';
+import { tree } from './chat-tree.js';
 
 export function getContext() {
     return {
         accountStorage,
         chat,
+        tree,
         characters,
         groups,
         name1,
