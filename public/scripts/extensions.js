@@ -211,6 +211,7 @@ export const extension_settings = {
         /** @type {string} */
         sort: 'dateAsc',
     },
+    undo: {},
 };
 
 function showHideExtensionsMenu() {
